@@ -1,0 +1,72 @@
+name: Gerar Carteira.exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependências
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+
+      - name: Testes
+        run: python -m pytest -q
+
+      - name: Gerar executável
+        run: >
+          pyinstaller --noconfirm --onedir --name Carteira
+          --collect-all streamlit --copy-metadata streamlit --collect-data altair
+          --add-data "app.py;." --add-data "carteira;carteira" --add-data ".streamlit;.streamlit"
+          launcher.py
+
+      - name: Testar se o executável abre
+        shell: pwsh
+        run: |
+          $env:BROWSER = "none"
+          $env:CARTEIRA_DADOS = "$env:RUNNER_TEMP\dados"
+          $p = Start-Process -FilePath "dist\Carteira\Carteira.exe" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\out.txt" -RedirectStandardError "$env:RUNNER_TEMP\err.txt"
+          $ok = $false
+          for ($i = 0; $i -lt 90; $i++) {
+            try { if ((Invoke-WebRequest -UseBasicParsing http://localhost:8501/_stcore/health).StatusCode -eq 200) { $ok = $true; break } } catch {}
+            Start-Sleep -Seconds 2
+          }
+          Get-Content "$env:RUNNER_TEMP\out.txt", "$env:RUNNER_TEMP\err.txt" -ErrorAction SilentlyContinue
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if (-not $ok) { throw "O executável não respondeu." }
+
+      - name: Montar o pacote
+        shell: pwsh
+        run: |
+          Copy-Item LEIA-ME.txt dist\Carteira\
+          Compress-Archive -Path dist\Carteira -DestinationPath Carteira-Windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Carteira-Windows
+          path: Carteira-Windows.zip
+
+      - name: Publicar versão para download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.${{ github.run_number }}
+          name: Carteira ${{ github.run_number }}
+          make_latest: true
+          files: Carteira-Windows.zip
+          body: |
+            Baixe **Carteira-Windows.zip**, descompacte e dê dois cliques em `Carteira\Carteira.exe`.
+            Para atualizar uma versão antiga, copie a pasta `dados` da versão antiga para dentro da nova.

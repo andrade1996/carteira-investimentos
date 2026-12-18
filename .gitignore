@@ -1,0 +1,13 @@
+# Dados pessoais: nunca vão para o repositório
+dados/
+*.pdf
+*.xlsx
+# Python / build
+__pycache__/
+*.pyc
+.venv/
+venv/
+build/
+dist/
+*.spec
+.pytest_cache/

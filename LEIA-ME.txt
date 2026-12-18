@@ -1,0 +1,14 @@
+CARTEIRA DE INVESTIMENTOS
+
+Como abrir: de dois cliques em Carteira.exe (nesta pasta).
+Uma janela preta abre junto: ela e o app funcionando. Para fechar o app, feche essa janela.
+O app abre no navegador. Se abrir uma pagina em branco, espere alguns segundos e aperte F5.
+
+Na primeira vez o Windows pode avisar "O Windows protegeu o computador".
+Clique em "Mais informacoes" e depois em "Executar assim mesmo".
+
+Seus dados ficam na pasta "dados", criada aqui ao lado do Carteira.exe.
+Nada e enviado para a internet. Faca copia de seguranca dessa pasta de vez em quando.
+
+Para atualizar para uma versao nova: baixe o zip novo, descompacte e copie a pasta "dados"
+da versao antiga para dentro da pasta nova.

@@ -10,12 +10,12 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from carteira import calculo, dados, mercado
+from carteira import calculo, dados, mercado, visual
 from carteira import importar_avenue as ia
 
 st.set_page_config(page_title="Carteira de Investimentos", page_icon="📈", layout="wide")
+st.markdown(visual.CSS, unsafe_allow_html=True)
 
-PAGINAS = ["Resumo", "Ativos", "Movimentações", "Cotas dos fundos", "Importar extrato"]
 VERDE, VERMELHO, AZUL, CINZA = "#0F7B5F", "#C8102E", "#2B5C8A", "#9AA5A2"
 
 
@@ -109,12 +109,68 @@ def pct(v):
 
 # ------------------------------------------------------------------ páginas
 
+def _brl_curto(v):
+    return brl(v).replace("R$ ", "R$\u00a0")
+
+
+def tela_inicial():
+    st.markdown(
+        '<div class="passos">'
+        '<div class="passo"><div class="n">1</div><b>Baixe os arquivos da corretora</b>'
+        '<p>Na Avenue: relatório de IR do último ano, movimentações em CSV e o extrato do mês em PDF.</p></div>'
+        '<div class="passo"><div class="n">2</div><b>Importe no app</b>'
+        '<p>No menu, abra <b>Importar extrato</b>, envie os arquivos, confira a prévia e confirme.</p></div>'
+        '<div class="passo"><div class="n">3</div><b>Acompanhe aqui</b>'
+        '<p>O Resumo soma tudo em reais e dólar, com cotações atualizadas sozinhas.</p></div>'
+        '</div>', unsafe_allow_html=True)
+    st.write("")
+    if st.button("Importar meus extratos", type="primary"):
+        st.switch_page(PG_IMPORTAR)
+
+
+def _tabela_posicoes(pos: pd.DataFrame, moeda: str):
+    simb = "US$" if moeda == "USD" else "R$"
+    rf = pos["calculo"].isin(calculo.RF)
+    tab = pd.DataFrame({
+        "Ativo": pos["rotulo"],
+        "Quantidade": pos["quantidade"].where(~rf),
+        "Preço médio": (pos["custo"] / pos["quantidade"]).where(~rf & (pos["quantidade"] > 0)),
+        "Preço atual": pos["preco"].where(~rf),
+        f"Valor atual ({simb})": pos["valor"],
+        "Rentab.": pos["rentab"],  # na moeda do ativo
+        "Valor (R$)": pos["valor_brl"],
+        "Resultado (R$)": pos["resultado_brl"],
+        "% da carteira": pos["pct"] * 100,
+    })
+
+    def num(v, casas=2):
+        if v is None or pd.isna(v):
+            return ""
+        return f"{v:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+    def cor(v):
+        if v is None or pd.isna(v):
+            return ""
+        return f"color: {visual.GANHO if v >= 0 else visual.PERDA}; font-weight: 600"
+
+    estilo = (tab.style
+              .format({"Quantidade": lambda v: num(v, 5), "Preço médio": num, "Preço atual": num,
+                       f"Valor atual ({simb})": num,
+                       "Valor (R$)": num, "Resultado (R$)": lambda v: ("+" if v >= 0 else "") + num(v) if pd.notna(v) else "",
+                       "Rentab.": lambda v: pct(v)})
+              .map(cor, subset=["Rentab.", "Resultado (R$)"]))
+    st.dataframe(estilo, hide_index=True, width="stretch", column_config={
+        "% da carteira": st.column_config.ProgressColumn("% da carteira", format="%.1f%%", min_value=0, max_value=100),
+    })
+
+
 def pagina_resumo():
-    st.title("Resumo")
     ativos, movs, cotas = ler_tudo()
+    st.title("Resumo")
     if ativos.empty or movs.empty:
-        st.info("Ainda não há investimentos lançados. Comece pela tela **Importar extrato** "
-                "(extratos da Avenue) ou cadastre em **Ativos** e **Movimentações**.")
+        st.markdown('<div class="cab-sub">Bem-vindo! Em três passos sua carteira aparece aqui.</div>',
+                    unsafe_allow_html=True)
+        tela_inicial()
         return
     f, avisos = carregar_fontes(ativos, movs, cotas)
     hoje = pd.Timestamp.today().normalize()
@@ -122,6 +178,7 @@ def pagina_resumo():
     if pos.empty:
         st.info("Nenhuma posição em aberto hoje.")
         return
+    pos["rotulo"] = [visual.rotulo_ativo(c, n) for c, n in zip(pos["codigo"], pos["nome"])]
 
     ptax, data_ptax = calculo.asof(f.ptax, hoje)
     sem_reais = pos["valor_brl"].isna().any()
@@ -131,101 +188,130 @@ def pagina_resumo():
     brasil = pos.loc[pos["moeda"] == "BRL", "valor_brl"].sum()
     exterior_usd = pos.loc[pos["moeda"] == "USD", "valor"].sum()
     total_usd = exterior_usd + (brasil / ptax if ptax else 0.0) if (ptax or brasil == 0) else None
+    ev = calculo.evolucao(ativos, movs, f, hoje).dropna()
 
-    c1, c2, c3, c4 = st.columns(4)
-    if sem_reais:
-        c1.metric("Patrimônio total (R$)", "—", help="Falta a cotação do dólar para converter os ativos em US$.")
-    else:
-        c1.metric("Patrimônio total (R$)", brl(total),
-                  f"{brl_sinal(resultado)} ({pct(resultado / custo if custo else None)})")
-    c2.metric("Patrimônio total (US$)", usd(total_usd) if total_usd is not None else "—")
-    if sem_reais or not total:
-        c3.metric("Brasil / Exterior", "—")
-    else:
-        c3.metric("Brasil / Exterior", f"{brasil / total:.0%} / {(total - brasil) / total:.0%}",
-                  help=f"Brasil {brl(brasil)} · Exterior {brl(total - brasil)}")
-    c4.metric("Dólar PTAX", brl(ptax) if ptax else "—",
-              help=f"Cotação de {data_ptax:%d/%m/%Y}" if data_ptax is not None else None)
+    datas = [d for d in [data_ptax] + [r["data_preco"] for r in pos.to_dict("records")] if d is not None]
+    ref = max(datas) if datas else None
+    st.markdown(f'<div class="cab-sub">{hoje:%d/%m/%Y}'
+                + (f" · cotações de {pd.Timestamp(ref):%d/%m/%Y}" if ref is not None else "") + "</div>",
+                unsafe_allow_html=True)
+
+    # ganho no último mês, sem contar dinheiro novo aplicado
+    det_mes, val_mes = "", None
+    if len(ev) >= 2 and not sem_reais:
+        a, b = ev.iloc[-2], ev.iloc[-1]
+        val_mes = (b["patrimonio"] - a["patrimonio"]) - (b["aplicado"] - a["aplicado"])
+        base_mes = a["patrimonio"] + max(b["aplicado"] - a["aplicado"], 0)
+        det_mes = visual.sinal_html(pct(val_mes / base_mes) if base_mes else "", val_mes) + f" desde {a['data']:%d/%m}"
+
+    cartoes = [
+        visual.cartao("Patrimônio total", "—" if sem_reais else brl(total),
+                      "" if sem_reais else visual.sinal_html(f"{brl_sinal(resultado)} ({pct(resultado / custo if custo else None)})",
+                                                      resultado) + " no total", destaque=True),
+        visual.cartao("Em dólar", usd(total_usd) if total_usd is not None else "—",
+                      f"Dólar PTAX {brl(ptax)}" if ptax else "Sem cotação do dólar"),
+        visual.cartao("Ganho no mês", "—" if val_mes is None else brl_sinal(val_mes), det_mes or "Sem histórico suficiente"),
+        visual.cartao("Investido", "—" if sem_reais else brl(custo), f"{len(pos)} ativos em carteira"),
+    ]
+    st.markdown('<div class="cartoes">' + "".join(cartoes) + "</div>", unsafe_allow_html=True)
 
     sem_yahoo = []
     for r in pos.to_dict("records"):
         for a in r["avisos"]:
             if a.startswith("Sem cotação do Yahoo"):
-                sem_yahoo.append(r["codigo"])
+                sem_yahoo.append(r["rotulo"])
             else:
-                avisos.append(f"{r['codigo']}: {a}")
+                avisos.append(f"{r['rotulo']}: {a}")
         if r["calculo"] == "manual" and r["data_preco"] is not None and (hoje - pd.Timestamp(r["data_preco"])).days > 35:
-            avisos.append(f"{r['codigo']}: a última cota é de {pd.Timestamp(r['data_preco']):%d/%m/%Y}. "
-                          "Lance a cota atual em **Cotas dos fundos**.")
+            avisos.append(f"{r['rotulo']}: a última cota é de {pd.Timestamp(r['data_preco']):%d/%m/%Y}. "
+                          "Lance a cota atual em Cotas dos fundos ou importe o extrato do mês.")
     if sem_yahoo:
         avisos.append(f"Sem cotação do Yahoo para {', '.join(sem_yahoo)}: usando o último preço lançado. "
                       "Confira a internet ou o Ticker Yahoo na tela Ativos.")
     if sem_reais:
         avisos.append("Sem a cotação do dólar (PTAX), os valores em R$ ficam em branco. Os valores em US$ estão na tabela.")
-    for a in dict.fromkeys(avisos):
-        st.warning(a, icon="⚠️")
+    if avisos:
+        itens = "".join(f"<li>{visual.esc(a)}</li>" for a in dict.fromkeys(avisos))
+        st.markdown(f'<div class="avisos">⚠️ <b>Atenção</b><ul>{itens}</ul></div>', unsafe_allow_html=True)
 
-    st.subheader("Posições")
-    tab = pd.DataFrame({
-        "Ativo": pos["codigo"], "Nome": pos["nome"], "Tipo": pos["tipo"], "Moeda": pos["moeda"],
-        "Quantidade": pos.apply(lambda r: r["quantidade"] if r["calculo"] not in calculo.RF else None, axis=1),
-        "Preço médio": pos.apply(lambda r: r["custo"] / r["quantidade"] if r["calculo"] not in calculo.RF and r["quantidade"] else None, axis=1),
-        "Preço atual": pos["preco"],
-        "Custo": pos["custo"], "Valor atual": pos["valor"], "Rentab. (moeda)": pos["rentab"] * 100,
-        "Valor (R$)": pos["valor_brl"], "Resultado (R$)": pos["resultado_brl"], "Rentab. (R$)": pos["rentab_brl"] * 100,
-        "% carteira": pos["pct"] * 100,
-    })
-    n = st.column_config.NumberColumn
-    st.dataframe(tab, hide_index=True, use_container_width=True, column_config={
-        "Quantidade": n(format="%.5f"), "Preço médio": n(format="%.2f"), "Preço atual": n(format="%.2f"),
-        "Custo": n(format="%.2f"), "Valor atual": n(format="%.2f"), "Rentab. (moeda)": n(format="%.2f%%"),
-        "Valor (R$)": n(format="R$ %.2f"), "Resultado (R$)": n(format="R$ %.2f"), "Rentab. (R$)": n(format="%.2f%%"),
-        "% carteira": n(format="%.1f%%"),
-    })
-
-    col1, col2 = st.columns([2, 3])
+    col1, col2 = st.columns([2, 3], gap="large")
     with col1:
-        st.subheader("Divisão da carteira")
-        por = st.radio("Agrupar por", ["Ativo", "Tipo", "Moeda"], horizontal=True, label_visibility="collapsed")
-        chave = {"Ativo": "codigo", "Tipo": "tipo", "Moeda": "moeda"}[por]
+        st.subheader("Onde está o dinheiro")
+        por = st.segmented_control("Agrupar por", ["Tipo", "Ativo", "Moeda"], default="Tipo",
+                                   label_visibility="collapsed") or "Tipo"
+        chave = {"Ativo": "rotulo", "Tipo": "tipo", "Moeda": "regiao"}[por]
+        pos["regiao"] = pos["moeda"].map({"USD": "Exterior", "BRL": "Brasil"}).fillna(pos["moeda"])
         if sem_reais:
             st.caption("Disponível quando houver cotação do dólar.")
-            g = pos.iloc[0:0]
         else:
-            g = pos.groupby(chave, as_index=False)["valor_brl"].sum().sort_values("valor_brl", ascending=False)
-        if not len(g):
-            g = pd.DataFrame(columns=[chave, "valor_brl"])
-        g["pct"] = g["valor_brl"] / g["valor_brl"].sum() if len(g) else []
-        g["rotulo"] = g["pct"].map(lambda v: f"{v:.1%}".replace(".", ","))
-        base = alt.Chart(g).encode(
-            y=alt.Y(f"{chave}:N", sort="-x", title=None, axis=alt.Axis(labelOverlap=False, labelLimit=160)),
-            x=alt.X("valor_brl:Q", title=None, axis=alt.Axis(format="~s", grid=False)),
-            tooltip=[alt.Tooltip(f"{chave}:N", title=por), alt.Tooltip("valor_brl:Q", title="R$", format=",.2f"),
-                     alt.Tooltip("rotulo:N", title="% carteira")],
-        )
-        barras = base.mark_bar(color=AZUL, cornerRadiusEnd=3)
-        texto = base.mark_text(align="left", dx=4, color="#1F2A28").encode(text="rotulo:N")
-        if len(g):
-            st.altair_chart((barras + texto).properties(height=max(120, 34 * len(g))), use_container_width=True)
+            g = pos.groupby(chave, as_index=False).agg(valor_brl=("valor_brl", "sum"), tipo=("tipo", "first"))
+            g = g.sort_values("valor_brl", ascending=False)
+            g["pct"] = g["valor_brl"] / g["valor_brl"].sum()
+            g["rotulo_pct"] = g["pct"].map(lambda v: f"{v:.1%}".replace(".", ","))
+            g["valor_fmt"] = g["valor_brl"].map(brl)
+            cor_por = "tipo" if por in ("Tipo", "Ativo") else chave
+            if cor_por == "tipo":
+                dom = [t for t in visual.CORES_TIPO if t in set(g["tipo"])]
+                escala = alt.Scale(domain=dom, range=[visual.CORES_TIPO[t] for t in dom])
+            else:
+                escala = alt.Scale(domain=["Exterior", "Brasil"], range=[visual.MARCA, visual.CORES_TIPO["Ação"]])
+            base = alt.Chart(g).encode(
+                y=alt.Y(f"{chave}:N", sort=list(g[chave]), title=None,
+                        axis=alt.Axis(labelOverlap=False, labelLimit=170, labelFontSize=12, ticks=False, domain=False)),
+                x=alt.X("valor_brl:Q", title=None, axis=None, scale=alt.Scale(domainMax=float(g["valor_brl"].max()) * 1.28)),
+                tooltip=[alt.Tooltip(f"{chave}:N", title=por), alt.Tooltip("valor_fmt:N", title="Valor"),
+                         alt.Tooltip("rotulo_pct:N", title="% da carteira")],
+            )
+            barras = base.mark_bar(cornerRadiusEnd=4, height=20).encode(
+                color=alt.Color(f"{cor_por}:N", scale=escala, legend=None))
+            texto = base.mark_text(align="left", dx=6, color=visual.TINTA, fontSize=12).encode(text="rotulo_pct:N")
+            st.altair_chart((barras + texto).properties(height=max(110, 36 * len(g))).configure_view(stroke=None),
+                            width="stretch")
+            if total:
+                ext = (total - brasil) / total
+                st.markdown(
+                    f'<div class="barra-div"><span style="width:{ext:.1%};background:{visual.MARCA}"></span>'
+                    f'<span style="width:{1 - ext:.1%};background:{visual.CORES_TIPO["Ação"]}"></span></div>'
+                    f'<div class="leg"><span><i style="background:{visual.MARCA}"></i>Exterior {ext:.0%}</span>'
+                    f'<span><i style="background:{visual.CORES_TIPO["Ação"]}"></i>Brasil {1 - ext:.0%}</span></div>',
+                    unsafe_allow_html=True)
     with col2:
         st.subheader("Evolução do patrimônio")
-        ev = calculo.evolucao(ativos, movs, f, hoje).dropna()
         if len(ev) > 1:
-            longo = ev.melt("data", value_vars=["patrimonio", "aplicado"], var_name="serie", value_name="valor")
-            longo["serie"] = longo["serie"].map({"patrimonio": "Patrimônio", "aplicado": "Valor aplicado"})
-            graf = alt.Chart(longo).mark_line(point=True, strokeWidth=2).encode(
-                x=alt.X("data:T", title=None, axis=alt.Axis(format="%m/%Y")),
-                y=alt.Y("valor:Q", title="R$", axis=alt.Axis(format="~s")),
-                color=alt.Color("serie:N", title=None, scale=alt.Scale(domain=["Patrimônio", "Valor aplicado"],
-                                                                       range=[VERDE, CINZA]),
-                                legend=alt.Legend(orient="top")),
-                tooltip=[alt.Tooltip("data:T", title="Data", format="%d/%m/%Y"), alt.Tooltip("serie:N", title=""),
-                         alt.Tooltip("valor:Q", title="R$", format=",.2f")],
-            ).properties(height=320)
-            st.altair_chart(graf, use_container_width=True)
-            st.caption("A distância entre Patrimônio e Valor aplicado é o ganho (ou perda) acumulado.")
+            ev2 = ev.copy()
+            ev2["pat_fmt"] = ev2["patrimonio"].map(brl)
+            ev2["apl_fmt"] = ev2["aplicado"].map(brl)
+            x = alt.X("data:T", title=None, axis=alt.Axis(format="%m/%y", grid=False, tickCount="month"))
+            area = alt.Chart(ev2).mark_area(line={"color": visual.GANHO, "strokeWidth": 2.5}, opacity=0.18,
+                                            color=visual.GANHO, interpolate="monotone").encode(
+                x=x, y=alt.Y("patrimonio:Q", title=None, axis=alt.Axis(format="~s", gridColor=visual.LINHA, domain=False, tickCount=5,
+                                                                        ticks=False, labelExpr="'R$ ' + datum.label")))
+            linha = alt.Chart(ev2).mark_line(color="#8A949E", strokeDash=[5, 4], strokeWidth=2,
+                                             interpolate="monotone").encode(x=x, y="aplicado:Q")
+            pontos = alt.Chart(ev2).mark_circle(size=60, color=visual.GANHO, opacity=0).encode(
+                x=x, y="patrimonio:Q",
+                tooltip=[alt.Tooltip("data:T", title="Data", format="%d/%m/%Y"),
+                         alt.Tooltip("pat_fmt:N", title="Patrimônio"), alt.Tooltip("apl_fmt:N", title="Aplicado")])
+            st.altair_chart((area + linha + pontos).properties(height=330).configure_view(stroke=None),
+                            width="stretch")
+            st.markdown(f'<div class="leg"><span><i style="background:{visual.GANHO}"></i>Patrimônio</span>'
+                        f'<span><i style="background:#8A949E"></i>Valor aplicado (tracejado)</span>'
+                        f'<span>A distância entre as duas linhas é o ganho acumulado.</span></div>',
+                        unsafe_allow_html=True)
         else:
             st.caption("O gráfico aparece a partir do segundo mês de lançamentos.")
+
+    st.subheader("Posições")
+    for moeda, titulo in (("USD", "🌎 Exterior"), ("BRL", "🇧🇷 Brasil")):
+        parte = pos[pos["moeda"] == moeda]
+        if parte.empty:
+            continue
+        sub_brl = parte["valor_brl"].sum(min_count=1)
+        sub_res = parte["resultado_brl"].sum(min_count=1)
+        extra = f" · US$ {parte['valor'].sum():,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if moeda == "USD" else ""
+        st.markdown(f'<div class="secao"><h3>{titulo}</h3><div class="tot">{_brl_curto(sub_brl)}{extra} · '
+                    f'resultado {visual.sinal_html(brl_sinal(sub_res), sub_res)}</div></div>', unsafe_allow_html=True)
+        _tabela_posicoes(parte, moeda)
 
 
 def pagina_ativos():
@@ -235,7 +321,7 @@ def pagina_ativos():
     ativos = dados.ler_ativos()
     col = st.column_config
     ed = st.data_editor(
-        ativos, num_rows="dynamic", hide_index=True, use_container_width=True, key="ed_ativos", height=560,
+        ativos, num_rows="dynamic", hide_index=True, width="stretch", key="ed_ativos", height=560,
         column_config={
             "codigo": col.TextColumn("Código", required=True, help="Nome curto, sem espaços. Ex.: PETR4, CDB_BANCOX"),
             "nome": col.TextColumn("Nome"),
@@ -285,7 +371,7 @@ def pagina_movimentacoes():
         vis = vis[vis["ativo"].isin(filtro)]
     col = st.column_config
     ed = st.data_editor(
-        vis, num_rows="dynamic", hide_index=True, use_container_width=True, key="ed_movs", height=560,
+        vis, num_rows="dynamic", hide_index=True, width="stretch", key="ed_movs", height=560,
         column_config={
             "data": col.DateColumn("Data", format="DD/MM/YYYY", required=True),
             "ativo": col.SelectboxColumn("Ativo", options=sorted(ativos["codigo"]), required=True),
@@ -323,7 +409,7 @@ def pagina_cotas():
     vis["data"] = vis["data"].dt.date
     col = st.column_config
     ed = st.data_editor(
-        vis, num_rows="dynamic", hide_index=True, use_container_width=True, key="ed_cotas", height=560,
+        vis, num_rows="dynamic", hide_index=True, width="stretch", key="ed_cotas", height=560,
         column_config={
             "data": col.DateColumn("Data", format="DD/MM/YYYY", required=True),
             "fundo": col.SelectboxColumn("Fundo", options=fundos, required=True),
@@ -388,7 +474,7 @@ def pagina_importar():
     st.subheader(f"Ativos novos ({len(prev['ativos'])})")
     if len(prev["ativos"]):
         st.caption("Confira o tipo e o nome. Fundos ficam com cálculo manual (a cota vem do extrato).")
-        ativos_ed = st.data_editor(prev["ativos"], hide_index=True, use_container_width=True, key="imp_ativos",
+        ativos_ed = st.data_editor(prev["ativos"], hide_index=True, width="stretch", key="imp_ativos",
                                    column_config={
                                        "codigo": col.TextColumn("Código", disabled=True),
                                        "nome": col.TextColumn("Nome"), "emissor": col.TextColumn("Emissor"),
@@ -407,7 +493,7 @@ def pagina_importar():
     st.subheader(f"Movimentações ({novas} para importar de {len(m)})")
     movs_ed = m
     if len(m):
-        movs_ed = st.data_editor(m, hide_index=True, use_container_width=True, key="imp_movs", height=560,
+        movs_ed = st.data_editor(m, hide_index=True, width="stretch", key="imp_movs", height=560,
                                  disabled=["situacao", "data", "ativo", "operacao", "valor", "origem"],
                                  column_config={
                                      "importar": col.CheckboxColumn("Importar"),
@@ -444,14 +530,23 @@ def pagina_importar():
 
 # ------------------------------------------------------------------ navegação
 
+PG_RESUMO = st.Page(pagina_resumo, title="Resumo", icon=":material/space_dashboard:", url_path="resumo", default=True)
+PG_IMPORTAR = st.Page(pagina_importar, title="Importar extrato", icon=":material/upload_file:", url_path="importar")
+navegacao = st.navigation({
+    "": [PG_RESUMO, PG_IMPORTAR],
+    "Cadastros": [
+        st.Page(pagina_ativos, title="Ativos", icon=":material/category:", url_path="ativos"),
+        st.Page(pagina_movimentacoes, title="Movimentações", icon=":material/swap_horiz:", url_path="movimentacoes"),
+        st.Page(pagina_cotas, title="Cotas dos fundos", icon=":material/show_chart:", url_path="cotas"),
+    ],
+})
+
 with st.sidebar:
-    st.markdown("## 📈 Carteira")
-    pagina = st.radio("Menu", PAGINAS, label_visibility="collapsed")
-    st.divider()
-    if st.button("Atualizar preços", use_container_width=True):
+    st.markdown('<div class="marca"><div class="logo">C</div><div><b>Carteira</b>'
+                '<small>Investimentos no Brasil e no exterior</small></div></div>', unsafe_allow_html=True)
+    if st.button("Atualizar preços", icon=":material/refresh:", width="stretch"):
         st.cache_data.clear()
         st.rerun()
-    st.caption(f"Seus dados ficam só neste computador, em:\n\n`{dados.pasta_dados()}`")
+    st.caption(f"🔒 Seus dados ficam só neste computador, em `{dados.pasta_dados()}`")
 
-{"Resumo": pagina_resumo, "Ativos": pagina_ativos, "Movimentações": pagina_movimentacoes,
- "Cotas dos fundos": pagina_cotas, "Importar extrato": pagina_importar}[pagina]()
+navegacao.run()

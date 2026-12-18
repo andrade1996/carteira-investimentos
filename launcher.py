@@ -2,19 +2,23 @@
 
 A janela preta que fica aberta é o app funcionando. Para fechar o app, feche essa janela.
 """
-import os
-import socket
 import sys
+
+print("Carteira de Investimentos")
+print("Carregando... Na primeira vez pode levar 1 a 2 minutos (o Windows verifica os arquivos).", flush=True)
+
+import os  # noqa: E402
+import socket  # noqa: E402
 import threading
 import time
 import urllib.request
 import webbrowser
 
 # Importados aqui para o PyInstaller incluir no executável (o app.py é lido pelo Streamlit em tempo de execução).
-import altair  # noqa: F401
-import pandas  # noqa: F401
-import pypdf  # noqa: F401
-import requests  # noqa: F401
+import altair  # noqa: F401,E402
+import pandas  # noqa: F401,E402
+import pypdf  # noqa: F401,E402
+import requests  # noqa: F401,E402
 
 PORTAS = range(8501, 8511)
 
@@ -52,16 +56,15 @@ def main():
     if base not in sys.path:
         sys.path.insert(0, base)
 
-    print("Carteira de Investimentos")
     porta = next((p for p in PORTAS if porta_livre(p)), None)
     if app_ja_aberto(8501) or porta is None:
         print("O app já está aberto. Abrindo o navegador...")
         webbrowser.open("http://localhost:8501")
         time.sleep(2)
         return
-    print("Abrindo no navegador... Deixe esta janela aberta enquanto usa o app; feche-a para encerrar.")
+    print("Abrindo no navegador... Deixe esta janela aberta enquanto usa o app; feche-a para encerrar.", flush=True)
     print(f"Endereço: http://localhost:{porta}")
-    print(f"Seus dados ficam em: {os.environ['CARTEIRA_DADOS']}\n")
+    print(f"Seus dados ficam em: {os.environ['CARTEIRA_DADOS']}\n", flush=True)
     threading.Thread(target=abrir_quando_pronto, args=(porta,), daemon=True).start()
 
     from streamlit.web import cli as stcli

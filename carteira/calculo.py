@@ -202,3 +202,23 @@ def evolucao(ativos: pd.DataFrame, movs: pd.DataFrame, f: Fontes, hoje: pd.Times
         linhas.append(dict(data=d, patrimonio=float(p["valor_brl"].sum(min_count=1)) if len(p) else 0.0,
                            aplicado=float(p["custo_brl"].sum(min_count=1)) if len(p) else 0.0))
     return pd.DataFrame(linhas)
+
+
+def divergencias(movs: pd.DataFrame, posicoes: pd.DataFrame, tol: float = 0.005) -> list[dict]:
+    """Compara a quantidade calculada com a do extrato mais recente de cada ativo.
+
+    Devolve uma lista de dicts (ativo, data, calculada, extrato) só dos ativos que não batem.
+    """
+    out = []
+    if posicoes is None or not len(posicoes):
+        return out
+    m = movs.dropna(subset=["data", "quantidade"])
+    for ativo, g in posicoes.dropna(subset=["data", "quantidade"]).groupby("ativo"):
+        ult = g.sort_values("data").iloc[-1]
+        d = pd.Timestamp(ult["data"])
+        mm = m[(m["ativo"] == ativo) & (m["data"] <= d)]
+        calc = float((mm["quantidade"] * mm["operacao"].map(lambda o: -1.0 if o == "Venda" else 1.0)).sum())
+        ext = float(ult["quantidade"])
+        if abs(calc - ext) > max(0.011, tol * max(abs(ext), abs(calc))):
+            out.append(dict(ativo=ativo, data=d, calculada=calc, extrato=ext))
+    return out

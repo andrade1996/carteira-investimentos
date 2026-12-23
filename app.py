@@ -230,6 +230,13 @@ def pagina_resumo():
     if sem_yahoo:
         avisos.append(f"Sem cotação do Yahoo para {', '.join(sem_yahoo)}: usando o último preço lançado. "
                       "Confira a internet ou o Ticker Yahoo na tela Ativos.")
+    rotulos = dict(zip(pos["codigo"], pos["rotulo"])) if "rotulo" in pos else {}
+    for d in calculo.divergencias(movs, dados.ler_posicoes()):
+        nome = rotulos.get(d["ativo"], d["ativo"])
+        n = lambda v: f"{v:,.4f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        avisos.append(f"{nome}: o extrato de {d['data']:%d/%m/%Y} mostra {n(d['extrato'])} cotas, mas os lançamentos "
+                      f"somam {n(d['calculada'])}. Pode haver compra repetida ou faltando: confira em Movimentações "
+                      "ou use \"Recomeçar do zero\" na tela Importar extrato.")
     if sem_reais:
         avisos.append("Sem a cotação do dólar (PTAX), os valores em R$ ficam em branco. Os valores em US$ estão na tabela.")
     if avisos:
@@ -426,6 +433,23 @@ def pagina_cotas():
         st.success("Cotas salvas.")
 
 
+def _recomecar():
+    ativos, movs, _ = ler_tudo()
+    if ativos.empty and movs.empty:
+        return
+    st.divider()
+    with st.expander("Algo ficou errado? Recomeçar do zero"):
+        st.markdown("Apaga **todos** os ativos, movimentações e cotas para você importar os arquivos de novo. "
+                    "Antes de apagar, o app guarda uma cópia de segurança na pasta `dados\\backup`.\n\n"
+                    "Depois, envie **todos os arquivos juntos** de uma vez.")
+        certeza = st.checkbox("Sim, quero apagar tudo e importar de novo")
+        if st.button("Apagar tudo", type="primary", disabled=not certeza):
+            destino = dados.apagar_tudo()
+            st.cache_data.clear()
+            st.session_state.pop("importado", None)
+            st.success(f"Dados apagados. A cópia ficou em `{destino}`. Agora envie os arquivos acima.")
+
+
 def pagina_importar():
     st.title("Importar extrato")
     st.markdown(
@@ -449,7 +473,7 @@ def pagina_importar():
             except Exception as e:  # arquivo corrompido ou diferente do esperado
                 lote.avisos.append(f"{a.name}: não consegui ler ({e}).")
         ativos, movs, cotas = ler_tudo()
-        st.session_state["prev"] = ia.preparar(lote, ativos, movs, cotas)
+        st.session_state["prev"] = ia.preparar(lote, ativos, movs, cotas, dados.ler_posicoes())
         st.session_state.pop("importado", None)
 
     if "importado" in st.session_state:
@@ -458,6 +482,7 @@ def pagina_importar():
                    f"{r['cotas']} cota(s). Cópia de segurança dos dados anteriores em `{r['backup']}`.")
     prev = st.session_state.get("prev")
     if not prev:
+        _recomecar()
         return
 
     for a in prev["avisos"]:
@@ -518,11 +543,12 @@ def pagina_importar():
     if st.button("Confirmar importação", type="primary", disabled=nada):
         ativos, movs, cotas = ler_tudo()
         backup = dados.fazer_backup()
-        a2, m2, c2, resumo = ia.aplicar(dict(ativos=ativos_ed, movimentacoes=movs_ed, cotas=prev["cotas"]),
-                                        ativos, movs, cotas)
+        a2, m2, c2, resumo = ia.aplicar(dict(ativos=ativos_ed, movimentacoes=movs_ed, cotas=prev["cotas"],
+                                             renomear=prev.get("renomear")), ativos, movs, cotas)
         dados.gravar_ativos(a2)
         dados.gravar_movimentacoes(m2)
         dados.gravar_cotas(c2)
+        dados.gravar_posicoes(ia.juntar_posicoes(prev, dados.ler_posicoes()))
         st.cache_data.clear()
         resumo["backup"] = str(backup)
         st.session_state["importado"] = resumo

@@ -186,7 +186,7 @@ def ler_extrato_pdf_texto(texto: str, nome_arq: str = "Extrato PDF") -> Lote:
                 else:
                     lote.add_ativo(sym, nome=desc, tipo=tipo_por_nome(desc, simbolo=sym), ticker=sym)
                 if fim:
-                    lote.posicoes.append(dict(data=fim, ativo=sym, quantidade=qtd))
+                    lote.posicoes.append(dict(data=fim, ativo=sym, quantidade=qtd, origem=f"{nome_arq}: posição em {fim:%d/%m/%Y}"))
         elif secao == "ativ":
             ma = RX_ATIV.match(s)
             if ma:
@@ -242,7 +242,7 @@ def ler_ir_pdf_texto(texto: str, nome_arq: str = "Relatório IR") -> Lote:
         lote.movimentacoes.append(dict(data=data, ativo=sym, operacao="Compra", quantidade=qtd, preco=custo / qtd,
                                        valor=custo, abertura=True, fonte="ir",
                                        origem=f"{nome_arq}: posição em {data:%d/%m/%Y}, custo US$ {custo:,.2f}"))
-        lote.posicoes.append(dict(data=data, ativo=sym, quantidade=qtd))
+        lote.posicoes.append(dict(data=data, ativo=sym, quantidade=qtd, origem=f"{nome_arq}: posição em {data:%d/%m/%Y}"))
     if not lote.movimentacoes:
         lote.avisos.append(f"{nome_arq}: nenhum ativo com posição em 31/12.")
     return lote
@@ -285,6 +285,31 @@ def _codigo_existente(sym: str, existentes: pd.DataFrame) -> str | None:
     return None
 
 
+RX_ABERTURA = re.compile(r"posição em \d{2}/\d{2}/\d{4}")
+
+
+def _fonte(m: dict) -> str:
+    if m.get("fonte"):
+        return m["fonte"]
+    o = str(m.get("origem", "")).lower()
+    return "pdf" if ".pdf" in o else "csv" if ".csv" in o else ""
+
+
+def _movs_lista(movs: pd.DataFrame | None) -> list:
+    """Movimentações já gravadas, no formato usado pela conciliação."""
+    out = []
+    if movs is None or not len(movs):
+        return out
+    for r in movs.to_dict("records"):
+        if pd.isna(r["data"]):
+            continue
+        origem = "" if pd.isna(r.get("origem")) else str(r.get("origem"))
+        out.append(dict(data=pd.Timestamp(r["data"]).to_pydatetime(), ativo=r["ativo"], operacao=r["operacao"],
+                        quantidade=None if pd.isna(r["quantidade"]) else float(r["quantidade"]), origem=origem,
+                        abertura=bool(RX_ABERTURA.search(origem))))
+    return out
+
+
 def _posicao(movs: list, ativo: str, ate) -> float:
     q = 0.0
     for m in movs:
@@ -293,20 +318,35 @@ def _posicao(movs: list, ativo: str, ate) -> float:
     return q
 
 
-def preparar(lote: Lote, ativos: pd.DataFrame, movs: pd.DataFrame, cotas: pd.DataFrame) -> dict:
+def preparar(lote: Lote, ativos: pd.DataFrame, movs: pd.DataFrame, cotas: pd.DataFrame,
+             posicoes_salvas: pd.DataFrame | None = None) -> dict:
     """Concilia o lote com os dados atuais e devolve tabelas prontas para a prévia.
 
     Retorna dict com DataFrames: ativos (novos), movimentacoes, cotas, conferencia; e lista avisos.
     """
     avisos = list(lote.avisos)
     novos_mov = [dict(m) for m in sorted(lote.movimentacoes, key=lambda m: (m["data"], m["operacao"] != "Compra"))]
-    posicoes = list(lote.posicoes)
+    posicoes_novas = [dict(p) for p in lote.posicoes]
+    posicoes = list(posicoes_novas)
+    if posicoes_salvas is not None and len(posicoes_salvas):
+        chaves = {(p["ativo"], p["data"].date()) for p in posicoes}
+        for r in posicoes_salvas.to_dict("records"):
+            d = pd.Timestamp(r["data"]).to_pydatetime()
+            if (r["ativo"], d.date()) not in chaves:
+                posicoes.append(dict(data=d, ativo=r["ativo"], quantidade=float(r["quantidade"]), salva=True))
+    posicoes.sort(key=lambda p: p["data"])
     cotas_n = [dict(c) for c in lote.cotas]
 
     # 1) símbolos da Avenue que são fundos (ex.: FITDZ) -> ISIN do extrato, pela quantidade
     isins_fundo = {c for c, a in lote.ativos.items() if a.get("tipo") == "Fundo exterior" and eh_isin(c)}
+    if ativos is not None and len(ativos):
+        isins_fundo |= {c for c in ativos.loc[ativos["tipo"] == "Fundo exterior", "codigo"] if eh_isin(c)}
     simbolos = {m["ativo"] for m in novos_mov}
     alias = {}
+    ja_gravadas = _movs_lista(movs)
+    if ativos is not None and len(ativos):
+        # ativo gravado com o símbolo da Avenue numa importação anterior (arquivos importados separados)
+        simbolos |= {c for c in set(ativos["codigo"]) if not eh_isin(c) and any(m["ativo"] == c for m in ja_gravadas)}
     for sym in simbolos - isins_fundo:
         if any(p["ativo"] == sym for p in posicoes):
             continue
@@ -315,15 +355,20 @@ def preparar(lote: Lote, ativos: pd.DataFrame, movs: pd.DataFrame, cotas: pd.Dat
             if not ps:
                 continue
             alvo = ps[-1]
-            q = _posicao(novos_mov, sym, alvo["data"])
+            q = _posicao(novos_mov + ja_gravadas, sym, alvo["data"])
             if q > 0 and abs(q - alvo["quantidade"]) <= max(0.02, 0.005 * alvo["quantidade"]):
                 alias[sym] = isin
     for m in novos_mov:
         if m["ativo"] in alias:
             avisos.append(f"{m['ativo']} é o símbolo da Avenue para o fundo {alias[m['ativo']]}; lançado no fundo.")
             m["ativo"] = alias[m["ativo"]]
-    for sym in alias:
+    for sym, isin in alias.items():
         lote.ativos.pop(sym, None)
+        if isin in lote.ativos:
+            lote.ativos[isin].setdefault("ticker", sym)
+            if not lote.ativos[isin].get("ticker"):
+                lote.ativos[isin]["ticker"] = sym
+    renomear = {sym: isin for sym, isin in alias.items() if any(m["ativo"] == sym for m in ja_gravadas)}
     avisos[:] = list(dict.fromkeys(avisos))
 
     # 2) códigos já cadastrados (por código, ticker ou ISIN)
@@ -355,22 +400,25 @@ def preparar(lote: Lote, ativos: pd.DataFrame, movs: pd.DataFrame, cotas: pd.Dat
             a.setdefault("isin", c)
         novos_ativos.append(a)
 
-    existentes = []
-    if movs is not None and len(movs):
-        for r in movs.to_dict("records"):
-            if pd.isna(r["data"]):
-                continue
-            existentes.append(dict(data=pd.Timestamp(r["data"]).to_pydatetime(), ativo=r["ativo"], operacao=r["operacao"],
-                                   quantidade=None if pd.isna(r["quantidade"]) else float(r["quantidade"])))
+    existentes = [dict(e, ativo=renomear.get(e["ativo"], e["ativo"])) for e in ja_gravadas]
 
     # 3) duplicadas (já lançadas ou repetidas entre arquivos)
     def mesma(a, b):
-        if a["ativo"] != b["ativo"] or a["operacao"] != b["operacao"] or a["data"].date() != b["data"].date():
+        if a["ativo"] != b["ativo"] or a["operacao"] != b["operacao"] or bool(a.get("abertura")) != bool(b.get("abertura")):
             return False
+        dias = abs((a["data"].date() - b["data"].date()).days)
         qa, qb = a.get("quantidade"), b.get("quantidade")
-        if qa is None or qb is None:
-            return True
-        return abs(qa - qb) <= max(0.011, 0.01 * max(qa, qb))
+        if dias == 0:
+            return qa is None or qb is None or abs(qa - qb) <= max(0.011, 0.01 * max(qa, qb))
+        # o extrato em PDF e o CSV podem trazer a mesma operação com datas diferentes (pregão x liquidação)
+        fontes = {_fonte(a), _fonte(b)}
+        if dias <= 5 and fontes == {"pdf", "csv"} and qa is not None and qb is not None:
+            return abs(qa - qb) <= max(0.011, 0.01 * max(qa, qb))
+        return False
+
+    def coberta_por_ir(m, lista):
+        """A posição do IR em 31/12 já inclui tudo o que aconteceu até essa data."""
+        return any(o is not m and o.get("abertura") and o["ativo"] == m["ativo"] and m["data"] <= o["data"] for o in lista)
 
     finais = []
     for m in novos_mov:
@@ -382,6 +430,8 @@ def preparar(lote: Lote, ativos: pd.DataFrame, movs: pd.DataFrame, cotas: pd.Dat
             m["importar"], m["situacao"] = False, "Repetida em outro arquivo"
         elif m.get("abertura") and any(e["ativo"] == m["ativo"] and e["data"] <= m["data"] for e in existentes):
             m["importar"], m["situacao"] = False, "Já há lançamentos antes desta data"
+        elif not m.get("abertura") and (coberta_por_ir(m, existentes) or coberta_por_ir(m, novos_mov)):
+            m["importar"], m["situacao"] = False, "Já incluída na posição do IR"
         finais.append(m)
     ativos_mov = [m for m in finais if m["importar"]]
     base = existentes + ativos_mov
@@ -425,18 +475,24 @@ def preparar(lote: Lote, ativos: pd.DataFrame, movs: pd.DataFrame, cotas: pd.Dat
     # 7) conferência: posição calculada x extrato
     conf = []
     vistos = set()
+    nos_arquivos = {p["ativo"] for p in posicoes_novas} | {m["ativo"] for m in ativos_mov}
     for p in sorted(posicoes, key=lambda x: x["data"], reverse=True):
-        if p["ativo"] in vistos:
+        if p["ativo"] in vistos or p["ativo"] not in nos_arquivos:
             continue
         vistos.add(p["ativo"])
         calc = _posicao(base, p["ativo"], p["data"])
         conf.append(dict(ativo=p["ativo"], data=p["data"], extrato=p["quantidade"], calculada=round(calc, 6),
                          diferenca=round(calc - p["quantidade"], 6)))
+    for c in conf:
+        if abs(c["calculada"]) < 1e-9 and c["extrato"] > 0:
+            avisos.append(f"{c['ativo']} aparece no extrato, mas não há compras dele nos arquivos. Envie junto o CSV de "
+                          "movimentações (ou o relatório de IR) que tem essa compra.")
     # ativos que zeraram
     datas_ref = [p["data"] for p in posicoes]
     if datas_ref:
         ref = max(datas_ref)
-        for a in {m["ativo"] for m in base} - vistos:
+        no_extrato_ref = {p["ativo"] for p in posicoes if p["data"] == ref}
+        for a in ({m["ativo"] for m in base} & nos_arquivos) - vistos - no_extrato_ref:
             calc = _posicao(base, a, ref)
             if abs(calc) > 1e-4:
                 conf.append(dict(ativo=a, data=ref, extrato=0.0, calculada=round(calc, 6), diferenca=round(calc, 6)))
@@ -476,11 +532,20 @@ def preparar(lote: Lote, ativos: pd.DataFrame, movs: pd.DataFrame, cotas: pd.Dat
         cotas=pd.DataFrame(cotas_ok, columns=["data", "fundo", "cota", "origem"]),
         conferencia=pd.DataFrame(conf, columns=["ativo", "data", "extrato", "calculada", "diferenca"]),
         avisos=avisos,
+        renomear=renomear,
+        posicoes=pd.DataFrame([dict(data=p["data"], ativo=p["ativo"], quantidade=p["quantidade"],
+                                    origem=p.get("origem", "")) for p in posicoes_novas],
+                              columns=["data", "ativo", "quantidade", "origem"]),
     )
 
 
 def aplicar(prev: dict, ativos: pd.DataFrame, movs: pd.DataFrame, cotas: pd.DataFrame):
     """Junta a prévia (já revisada pelo usuário) aos dados atuais. Devolve (ativos, movs, cotas, resumo)."""
+    ren = prev.get("renomear") or {}
+    if ren:
+        movs = movs.copy()
+        movs["ativo"] = movs["ativo"].replace(ren)
+        ativos = ativos[~ativos["codigo"].isin(list(ren))].reset_index(drop=True)
     novos_a = prev["ativos"].copy()
     novos_a = novos_a[~novos_a["codigo"].isin(ativos["codigo"])] if len(ativos) else novos_a
     m = prev["movimentacoes"]
@@ -503,3 +568,17 @@ def aplicar(prev: dict, ativos: pd.DataFrame, movs: pd.DataFrame, cotas: pd.Data
     cotas2 = unir(cotas, novos_c)
     resumo = dict(ativos=len(novos_a), movimentacoes=len(novos_m), cotas=len(novos_c))
     return ativos2, movs2, cotas2, resumo
+
+
+def juntar_posicoes(prev: dict, salvas: pd.DataFrame | None) -> pd.DataFrame:
+    """Posições dos extratos já gravadas + as dos arquivos novos (as novas prevalecem na mesma data)."""
+    novas = prev.get("posicoes")
+    ren = prev.get("renomear") or {}
+    base = salvas.copy() if salvas is not None and len(salvas) else pd.DataFrame(columns=["data", "ativo", "quantidade", "origem"])
+    if ren and len(base):
+        base["ativo"] = base["ativo"].replace(ren)
+    if novas is None or not len(novas):
+        return base
+    if not len(base):
+        return novas.copy()
+    return pd.concat([base, novas], ignore_index=True)

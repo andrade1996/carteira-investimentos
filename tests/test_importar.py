@@ -149,3 +149,95 @@ def test_usa_codigo_ja_cadastrado_pelo_isin():
 def test_arquivo_desconhecido():
     lote = ia.ler_arquivo("planilha.xlsx", b"123")
     assert lote.avisos and not lote.movimentacoes
+
+
+def gravar(prev):
+    a, m, c, _ = ia.aplicar(prev, *vazio())
+    pos = ia.juntar_posicoes(prev, dados.ler_posicoes())
+    dados.gravar_ativos(a)
+    dados.gravar_movimentacoes(m)
+    dados.gravar_cotas(c)
+    dados.gravar_posicoes(pos)
+
+
+def importar(*lotes):
+    lote = ia.Lote()
+    for l in lotes:
+        lote.juntar(l)
+    prev = ia.preparar(lote, *vazio(), dados.ler_posicoes())
+    gravar(prev)
+    return prev
+
+
+def qtd(ativo):
+    m = dados.ler_movimentacoes()
+    m = m[m["ativo"] == ativo]
+    return float((m["quantidade"] * m["operacao"].map({"Compra": 1, "Venda": -1})).sum())
+
+
+CSV_2025 = f"""\ufeffData transação,Data liquidação,Descrição,Valor,Saldo
+10/03/2025,11/03/2025,"Compra de 3,33 ABC a ${NBSP}27,00 cada",-90.00,0.00
+"""
+
+
+@pytest.mark.parametrize("junto", [True, False])
+def test_posicao_do_ir_nao_soma_com_compras_anteriores(junto):
+    """CSV com histórico de 2025 + IR de 31/12/2025: a compra de 2025 já está dentro da posição do IR."""
+    ir, csv25, csv = ia.ler_ir_pdf_texto(IR, "ir.pdf"), ia.ler_csv(CSV_2025, "h2025.csv"), ia.ler_csv(CSV, "mov.csv")
+    if junto:
+        prev = importar(csv25, ir, csv)
+        sit = prev["movimentacoes"].set_index("origem")["situacao"]
+        assert any("Já incluída na posição do IR" == v for v in sit.values)
+    else:
+        importar(ir)
+        importar(csv25)
+        importar(csv)
+    assert qtd("ABC") == pytest.approx(0.0, abs=1e-6)  # 3,333 do IR vendidas em 2026
+
+
+def test_mesma_operacao_no_pdf_e_no_csv_com_datas_diferentes():
+    csv = f"""\ufeffData transação,Data liquidação,Descrição,Valor,Saldo
+11/11/2026,12/11/2026,"Compra de 1,00 NEW a ${NBSP}50,00 cada",-50.00,0.00
+"""
+    importar(ia.ler_extrato_pdf_texto(EXTRATO, "nov.pdf"))
+    prev = importar(ia.ler_csv(csv, "mov.csv"))
+    assert not prev["movimentacoes"]["importar"].any()
+    assert qtd("NEW") == pytest.approx(1.0)
+
+
+def test_arquivos_importados_um_por_vez_extrato_primeiro():
+    importar(ia.ler_extrato_pdf_texto(EXTRATO, "nov.pdf"))
+    importar(ia.ler_ir_pdf_texto(IR, "ir.pdf"))
+    prev = importar(ia.ler_csv(CSV, "mov.csv"))
+    # FUNDX reconhecido como o fundo já cadastrado pelo ISIN, mesmo vindo depois do extrato
+    assert "FUNDX" not in set(dados.ler_movimentacoes()["ativo"])
+    assert qtd("IE0000000002") == pytest.approx(10.0)
+    assert qtd("LU0000000001") == pytest.approx(0.06)
+    assert (prev["conferencia"]["diferenca"].abs() < 1e-6).all(), prev["conferencia"]
+
+
+def test_arquivos_importados_um_por_vez_extrato_por_ultimo():
+    importar(ia.ler_csv(CSV, "mov.csv"))
+    importar(ia.ler_ir_pdf_texto(IR, "ir.pdf"))
+    importar(ia.ler_extrato_pdf_texto(EXTRATO, "nov.pdf"))
+    ativos = dados.ler_ativos()
+    assert "FUNDX" not in set(ativos["codigo"]) and "FUNDX" not in set(dados.ler_movimentacoes()["ativo"])
+    assert qtd("IE0000000002") == pytest.approx(10.0)
+
+
+def test_resumo_avisa_quando_nao_bate_com_extrato():
+    from carteira import calculo
+    importar(lote_completo())
+    assert calculo.divergencias(dados.ler_movimentacoes(), dados.ler_posicoes()) == []
+    m = dados.ler_movimentacoes()
+    dup = m[m["ativo"] == "QQQ"]
+    dados.gravar_movimentacoes(pd.concat([m, dup]))  # compra lançada duas vezes à mão
+    (d,) = calculo.divergencias(dados.ler_movimentacoes(), dados.ler_posicoes())
+    assert d["ativo"] == "QQQ" and d["calculada"] == pytest.approx(5.0) and d["extrato"] == pytest.approx(2.5)
+
+
+def test_apagar_tudo_faz_backup():
+    importar(lote_completo())
+    destino = dados.apagar_tudo()
+    assert (destino / "movimentacoes.csv").exists()
+    assert dados.ler_movimentacoes().empty and dados.ler_posicoes().empty

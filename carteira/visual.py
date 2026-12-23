@@ -34,12 +34,12 @@ CSS = f"""
   .cab-sub {{ color: {SUAVE}; margin: -0.6rem 0 1.4rem 0; font-size: 0.95rem; }}
   .cartoes {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }}
   @media (max-width: 900px) {{ .cartoes {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
-  .cartao {{ min-width: 0; background: #FFFFFF; border: 1px solid {LINHA}; border-radius: 14px; padding: 16px 18px;
+  .cartao {{ background: #FFFFFF; border: 1px solid {LINHA}; border-radius: 14px; padding: 16px 18px;
             box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04); }}
   .cartao.destaque {{ background: linear-gradient(135deg, {MARCA} 0%, #13405A 100%); border: none; }}
   .cartao .rot {{ font-size: 0.8rem; color: {SUAVE}; text-transform: uppercase; letter-spacing: 0.04em; font-weight: 600; }}
-  .cartao .val {{ font-size: clamp(1.15rem, 1.65vw, 1.75rem); font-weight: 700; color: {TINTA}; margin-top: 4px;
-                 line-height: 1.2; font-variant-numeric: tabular-nums; white-space: nowrap; }}
+  .cartao .val {{ font-size: 1.75rem; font-weight: 700; color: {TINTA}; margin-top: 4px; line-height: 1.2;
+                 font-variant-numeric: tabular-nums; }}
   .cartao .det {{ font-size: 0.88rem; margin-top: 6px; color: {SUAVE}; font-variant-numeric: tabular-nums; }}
   .cartao.destaque .rot, .cartao.destaque .det {{ color: rgba(255,255,255,0.78); }}
   .cartao.destaque .val {{ color: #FFFFFF; }}

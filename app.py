@@ -160,9 +160,7 @@ def _tabela_posicoes(pos: pd.DataFrame, moeda: str):
                        "Rentab.": lambda v: pct(v)})
               .map(cor, subset=["Rentab.", "Resultado (R$)"]))
     st.dataframe(estilo, hide_index=True, width="stretch", column_config={
-        "% da carteira": st.column_config.ProgressColumn("% carteira", format="%.0f%%", min_value=0, max_value=100,
-                                                         width="small"),
-        "Quantidade": st.column_config.Column(width="small"),
+        "% da carteira": st.column_config.ProgressColumn("% da carteira", format="%.1f%%", min_value=0, max_value=100),
     })
 
 
